@@ -1,0 +1,19 @@
+{
+  "name": "車帳通 CarLedger — 個人多車輛管理與記帳",
+  "short_name": "車帳通",
+  "description": "行動優先的個人多車輛油耗、保養、開支與提醒管理 PWA",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f6f8",
+  "theme_color": "#0f766e",
+  "lang": "zh-Hant-TW",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
