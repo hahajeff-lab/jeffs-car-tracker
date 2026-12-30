@@ -125,16 +125,40 @@
     elFabBackdrop.classList.toggle('open', state.fabOpen);
   }
 
+  let isBodyScrollLocked = false;
+  let lockedScrollY = 0;
+
+  function lockBodyScroll() {
+    if (isBodyScrollLocked) return;
+    lockedScrollY = window.scrollY || window.pageYOffset || 0;
+    document.documentElement.classList.add('modal-open');
+    document.body.classList.add('modal-open');
+    document.body.style.top = `-${lockedScrollY}px`;
+    isBodyScrollLocked = true;
+  }
+
+  function unlockBodyScroll() {
+    if (!isBodyScrollLocked) return;
+    document.documentElement.classList.remove('modal-open');
+    document.body.classList.remove('modal-open');
+    document.body.style.top = '';
+    window.scrollTo(0, lockedScrollY);
+    isBodyScrollLocked = false;
+  }
+
   function openModal(title, html) {
     toggleFab(false);
+    lockBodyScroll();
     elModalTitle.textContent = title;
     elModalBody.innerHTML = html;
+    elModalBody.scrollTop = 0;
     elModalOverlay.classList.add('open');
   }
 
   function closeModal() {
     elModalOverlay.classList.remove('open');
     elModalBody.innerHTML = '';
+    unlockBodyScroll();
   }
 
   function getDefaultFormVehicleId() {
@@ -1161,7 +1185,7 @@
 
         <div class="field">
           <label for="eNote">備註</label>
-          <input id="eNote" type="text" placeholder="品項規格、保固期限等" value="${existing ? escapeHtml(existing.備註) : ''}" />
+          <textarea id="eNote" rows="4" placeholder="品項規格、保養工單明細、保固期限等">${existing ? escapeHtml(existing.備註) : ''}</textarea>
         </div>
 
         <div style="display:flex;gap:10px;margin-top:4px;">
@@ -1723,6 +1747,16 @@
   $('modalCloseBtn').addEventListener('click', closeModal);
   elModalOverlay.addEventListener('click', (e) => {
     if (e.target === elModalOverlay) closeModal();
+  });
+  elModalOverlay.addEventListener('touchmove', (e) => {
+    if (!e.target.closest('.modal-body')) {
+      e.preventDefault();
+    }
+  }, { passive: false });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && elModalOverlay.classList.contains('open')) {
+      closeModal();
+    }
   });
 
   // 註冊 PWA Service Worker（在 http/https 環境啟用）

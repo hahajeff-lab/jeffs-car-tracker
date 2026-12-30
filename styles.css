@@ -920,6 +920,21 @@ button, input, select, textarea {
 .fab-main:hover { background: var(--primary-hover); }
 .fab-main.open { transform: rotate(45deg); background: #334155; }
 
+/* Scroll Lock when Modal is open (iOS Safari PWA safe) */
+html.modal-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body.modal-open {
+  position: fixed;
+  left: 0;
+  right: 0;
+  width: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 /* Modals (Bottom Sheet on mobile) */
 .modal-overlay {
   position: fixed;
@@ -930,6 +945,8 @@ button, input, select, textarea {
   display: none;
   align-items: flex-end;
   justify-content: center;
+  overscroll-behavior: contain;
+  touch-action: none;
 }
 
 .modal-overlay.open {
@@ -954,6 +971,7 @@ button, input, select, textarea {
   overflow: hidden;
   box-shadow: var(--shadow-lg);
   animation: sheetUp 0.22s ease;
+  overscroll-behavior: contain;
 }
 
 @media (min-width: 600px) {
@@ -974,6 +992,7 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
 }
 
 .modal-title {
@@ -998,6 +1017,9 @@ button, input, select, textarea {
 .modal-body {
   padding: 16px 18px calc(22px + var(--safe-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 /* Form Controls */
@@ -1038,6 +1060,17 @@ button, input, select, textarea {
   background: var(--surface);
   font-size: 15px;
   transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.field textarea {
+  resize: vertical;
+  min-height: 98px;
+  max-height: 240px;
+  line-height: 1.5;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 .field input:focus,
