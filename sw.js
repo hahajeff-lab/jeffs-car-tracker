@@ -1,4 +1,4 @@
-const CACHE_NAME = 'carledger-v3';
+const CACHE_NAME = 'carledger-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const ASSETS = [
   './icons/icon.svg',
   './js/schema.js',
   './js/calculator.js',
+  './js/weather.js',
   './js/storage.js',
   './js/app.js'
 ];
@@ -28,9 +29,13 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
-  // 永不快取 Google Apps Script API 請求，確保資料即時同步
+  // 永不快取 Google Apps Script 與 Open-Meteo 氣象 API 請求
   const url = event.request.url;
-  if (url.includes('script.google.com') || url.includes('script.googleusercontent.com')) {
+  if (
+    url.includes('script.google.com') ||
+    url.includes('script.googleusercontent.com') ||
+    url.includes('open-meteo.com')
+  ) {
     return;
   }
 

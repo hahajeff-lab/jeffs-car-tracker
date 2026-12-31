@@ -65,6 +65,7 @@ window.CarCalculator = (function () {
     const economyByRecordId = {};
     const trendPoints = [];
     let lastFullOdo = null;
+    let lastFullDate = null;
     let pendingLiters = 0;
     let pendingCount = 0;
     let totalClosedDist = 0;
@@ -79,6 +80,7 @@ window.CarCalculator = (function () {
       if (lastFullOdo === null) {
         if (isFull) {
           lastFullOdo = odo;
+          lastFullDate = log.日期;
           pendingLiters = 0;
           pendingCount = 0;
           economyByRecordId[log.record_id] = {
@@ -108,6 +110,7 @@ window.CarCalculator = (function () {
         };
       } else {
         const dist = odo - lastFullOdo;
+        const intervalStartDate = lastFullDate || log.日期;
         if (dist > 0 && pendingLiters > 0) {
           const kmPerL = dist / pendingLiters;
           totalClosedDist += dist;
@@ -117,6 +120,8 @@ window.CarCalculator = (function () {
             status: 'computed',
             kmPerL,
             dist,
+            startDate: intervalStartDate,
+            endDate: log.日期,
             mergedLiters: pendingLiters,
             mergedCount: pendingCount,
             label: pendingCount > 1
@@ -127,6 +132,8 @@ window.CarCalculator = (function () {
             record_id: log.record_id,
             vehicle_id: vehicleId,
             日期: log.日期,
+            startDate: intervalStartDate,
+            endDate: log.日期,
             里程: odo,
             kmPerL: Number(kmPerL.toFixed(2)),
             dist,
@@ -140,6 +147,7 @@ window.CarCalculator = (function () {
           };
         }
         lastFullOdo = odo;
+        lastFullDate = log.日期;
         pendingLiters = 0;
         pendingCount = 0;
       }
@@ -395,9 +403,25 @@ window.CarCalculator = (function () {
   }
 
   /**
+   * 偵測單一車輛因歷史漏記斷層產生的極端異常油耗點（例如中位數 2 倍以上或 0.4 倍以下）
+   */
+  function markVehicleFuelOutliers(trendPoints) {
+    if (!trendPoints || trendPoints.length < 3) {
+      return (trendPoints || []).map((p) => ({ ...p, isOutlier: false }));
+    }
+    const sorted = trendPoints.map((p) => p.kmPerL).sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    return trendPoints.map((p) => ({
+      ...p,
+      isOutlier: median > 0 && (p.kmPerL > median * 2.0 || p.kmPerL < median * 0.4)
+    }));
+  }
+
+  /**
    * 統計圖表資料聚合
    */
-  function computeChartData(db, selectedVehicleId, rangeMonths) {
+  function computeChartData(db, selectedVehicleId, rangeMonths, excludeOutliers = true) {
     const isAll = selectedVehicleId === 'ALL';
     const vehicles = isAll ? db.Vehicles : db.Vehicles.filter((v) => v.vehicle_id === selectedVehicleId);
     const vIds = new Set(vehicles.map((v) => v.vehicle_id));
@@ -449,10 +473,15 @@ window.CarCalculator = (function () {
 
     const months = Object.keys(monthlyMap).sort();
 
-    // 2. 油耗趨勢（依車輛分組）
+    // 2. 油耗趨勢（依車輛分組，支援自動略過歷史斷層極端值）
+    let totalOutlierCount = 0;
     const fuelSeries = vehicles.map((v) => {
       const fStats = computeVehicleFuelStats(db, v.vehicle_id);
-      const pts = fStats.trendPoints.filter((p) => inRange(p.日期));
+      const marked = markVehicleFuelOutliers(fStats.trendPoints);
+      const inRangePts = marked.filter((p) => inRange(p.日期));
+      const outliersInRange = inRangePts.filter((p) => p.isOutlier).length;
+      totalOutlierCount += outliersInRange;
+      const pts = excludeOutliers ? inRangePts.filter((p) => !p.isOutlier) : inRangePts;
       return {
         vehicle_id: v.vehicle_id,
         name: v.名稱,
@@ -465,7 +494,8 @@ window.CarCalculator = (function () {
       breakdown,
       months,
       monthlyMap,
-      fuelSeries
+      fuelSeries,
+      totalOutlierCount
     };
   }
 
@@ -583,6 +613,223 @@ window.CarCalculator = (function () {
       });
   }
 
+  /**
+   * 油耗與氣溫關聯分析（雙軸趨勢點 ＋ 冷/舒適/炎熱溫區加權油耗統計）
+   * @param {Array} fuelSeries - computeChartData 回傳的 fuelSeries
+   * @param {Function} getTempFn - (startDate, endDate) => { avgTemp, effStart, effEnd } | null
+   */
+  function computeTempFuelCorrelation(fuelSeries, getTempFn) {
+    const zones = {
+      cold: { key: 'cold', label: '涼冷天', rangeText: '< 20°C', dist: 0, liters: 0, count: 0, avgKmPerL: null },
+      mild: { key: 'mild', label: '舒適天', rangeText: '20 ~ 27°C', dist: 0, liters: 0, count: 0, avgKmPerL: null },
+      hot: { key: 'hot', label: '炎熱天', rangeText: '≥ 27°C', dist: 0, liters: 0, count: 0, avgKmPerL: null }
+    };
+
+    const allDatesSet = new Set();
+    const dateTempMap = {};
+    const dateWindowMap = {};
+    const enrichedSeries = (fuelSeries || []).map((series) => {
+      const pts = series.points.map((p) => {
+        const tempInfo = typeof getTempFn === 'function' ? getTempFn(p.startDate, p.endDate || p.日期) : null;
+        const avgTemp = tempInfo ? tempInfo.avgTemp : null;
+        const tempWindow = tempInfo ? `${tempInfo.effStart.slice(5)}~${tempInfo.effEnd.slice(5)}` : '';
+        allDatesSet.add(p.日期);
+        if (avgTemp !== null) {
+          dateTempMap[p.日期] = avgTemp;
+          dateWindowMap[p.日期] = tempWindow;
+          const bucket = avgTemp < 20 ? zones.cold : (avgTemp < 27 ? zones.mild : zones.hot);
+          bucket.dist += Number(p.dist || 0);
+          bucket.liters += Number(p.liters || 0);
+          bucket.count += 1;
+        }
+        return {
+          ...p,
+          avgTemp,
+          tempWindow
+        };
+      });
+      return { ...series, points: pts };
+    });
+
+    Object.values(zones).forEach((z) => {
+      if (z.liters > 0 && z.dist > 0) {
+        z.avgKmPerL = Number((z.dist / z.liters).toFixed(2));
+      }
+    });
+
+    const allDates = Array.from(allDatesSet).sort();
+    const hasTempData = Object.keys(dateTempMap).length > 0;
+
+    // 產生溫區差異洞察摘要（例如炎熱天開冷氣相較舒適天的油耗變化）
+    let insight = '';
+    if (zones.hot.avgKmPerL && zones.mild.avgKmPerL) {
+      const diffPct = ((zones.hot.avgKmPerL - zones.mild.avgKmPerL) / zones.mild.avgKmPerL) * 100;
+      const sign = diffPct > 0 ? '+' : '';
+      insight = `炎熱天（≥27°C）平均油耗較舒適天 ${sign}${diffPct.toFixed(1)}%（${zones.hot.avgKmPerL.toFixed(2)} vs ${zones.mild.avgKmPerL.toFixed(2)} km/L）`;
+    } else if (zones.cold.avgKmPerL && zones.mild.avgKmPerL) {
+      const diffPct = ((zones.cold.avgKmPerL - zones.mild.avgKmPerL) / zones.mild.avgKmPerL) * 100;
+      const sign = diffPct > 0 ? '+' : '';
+      insight = `涼冷天（<20°C）平均油耗較舒適天 ${sign}${diffPct.toFixed(1)}%（${zones.cold.avgKmPerL.toFixed(2)} vs ${zones.mild.avgKmPerL.toFixed(2)} km/L）`;
+    } else if (zones.hot.avgKmPerL && zones.cold.avgKmPerL) {
+      const diffPct = ((zones.hot.avgKmPerL - zones.cold.avgKmPerL) / zones.cold.avgKmPerL) * 100;
+      const sign = diffPct > 0 ? '+' : '';
+      insight = `炎熱天（≥27°C）平均油耗較涼冷天 ${sign}${diffPct.toFixed(1)}%（${zones.hot.avgKmPerL.toFixed(2)} vs ${zones.cold.avgKmPerL.toFixed(2)} km/L）`;
+    }
+
+    return {
+      allDates,
+      dateTempMap,
+      dateWindowMap,
+      enrichedSeries,
+      zones,
+      hasTempData,
+      insight
+    };
+  }
+
+  /**
+   * 年度過去同期比較（1～12 月同月份「平均油耗 km/L」與「月度總花費 NT$」對照）
+   */
+  function computeYoYComparison(db, selectedVehicleId, baseYearInput, compareYearInput, excludeOutliers = true) {
+    const isAll = selectedVehicleId === 'ALL';
+    const vehicles = isAll ? db.Vehicles : db.Vehicles.filter((v) => v.vehicle_id === selectedVehicleId);
+    const vIds = new Set(vehicles.map((v) => v.vehicle_id));
+
+    const curYear = getTodayStr().slice(0, 4);
+    const prevYear = String(Number(curYear) - 1);
+    const yearSet = new Set([curYear, prevYear]);
+
+    db.Fuel_Logs.forEach((f) => {
+      if (vIds.has(f.vehicle_id) && f.日期 && f.日期.length >= 4) yearSet.add(f.日期.slice(0, 4));
+    });
+    db.Expense_Logs.forEach((e) => {
+      if (vIds.has(e.vehicle_id) && e.日期 && e.日期.length >= 4) yearSet.add(e.日期.slice(0, 4));
+    });
+
+    const availableYears = Array.from(yearSet).filter((y) => /^\d{4}$/.test(y)).sort((a, b) => b.localeCompare(a));
+    const baseYear = (baseYearInput && availableYears.includes(baseYearInput))
+      ? baseYearInput
+      : (availableYears[0] || curYear);
+
+    let compareYear = compareYearInput;
+    if (!compareYear || !availableYears.includes(compareYear) || compareYear === baseYear) {
+      const oneYearBack = String(Number(baseYear) - 1);
+      if (availableYears.includes(oneYearBack)) {
+        compareYear = oneYearBack;
+      } else {
+        compareYear = availableYears.find((y) => y !== baseYear) || oneYearBack;
+      }
+      if (!availableYears.includes(compareYear)) {
+        availableYears.push(compareYear);
+        availableYears.sort((a, b) => b.localeCompare(a));
+      }
+    }
+
+    const markedPointsByVehicle = {};
+    vehicles.forEach((v) => {
+      const fs = computeVehicleFuelStats(db, v.vehicle_id);
+      markedPointsByVehicle[v.vehicle_id] = markVehicleFuelOutliers(fs.trendPoints);
+    });
+
+    function buildYearStats(year) {
+      const fuelSpend = Array(12).fill(0);
+      const otherSpend = Array(12).fill(0);
+      const totalSpend = Array(12).fill(0);
+      const ecoDist = Array(12).fill(0);
+      const ecoLiters = Array(12).fill(0);
+
+      db.Fuel_Logs.forEach((f) => {
+        if (!vIds.has(f.vehicle_id) || !f.日期 || !f.日期.startsWith(year + '-')) return;
+        const mIdx = Number(f.日期.slice(5, 7)) - 1;
+        if (mIdx >= 0 && mIdx < 12) {
+          const amt = Number(f.總金額 || 0);
+          fuelSpend[mIdx] += amt;
+          totalSpend[mIdx] += amt;
+        }
+      });
+
+      db.Expense_Logs.forEach((e) => {
+        if (!vIds.has(e.vehicle_id) || !e.日期 || !e.日期.startsWith(year + '-')) return;
+        const mIdx = Number(e.日期.slice(5, 7)) - 1;
+        if (mIdx >= 0 && mIdx < 12) {
+          const amt = Number(e.金額 || 0);
+          otherSpend[mIdx] += amt;
+          totalSpend[mIdx] += amt;
+        }
+      });
+
+      vehicles.forEach((v) => {
+        const pts = markedPointsByVehicle[v.vehicle_id] || [];
+        pts.forEach((pt) => {
+          if (excludeOutliers && pt.isOutlier) return;
+          if (!pt.日期 || !pt.日期.startsWith(year + '-')) return;
+          const mIdx = Number(pt.日期.slice(5, 7)) - 1;
+          if (mIdx >= 0 && mIdx < 12) {
+            ecoDist[mIdx] += Number(pt.dist || 0);
+            ecoLiters[mIdx] += Number(pt.liters || 0);
+          }
+        });
+      });
+
+      const economy = ecoDist.map((d, i) =>
+        (d > 0 && ecoLiters[i] > 0) ? Number((d / ecoLiters[i]).toFixed(2)) : null
+      );
+
+      return { year, fuelSpend, otherSpend, totalSpend, economy, ecoDist, ecoLiters };
+    }
+
+    const base = buildYearStats(baseYear);
+    const compare = buildYearStats(compareYear);
+
+    // 計算「共同有紀錄之同月份」公平同期比較摘要
+    let overlapBaseSpend = 0;
+    let overlapCompSpend = 0;
+    const overlapSpendMonths = [];
+    let overlapBaseDist = 0;
+    let overlapBaseLiters = 0;
+    let overlapCompDist = 0;
+    let overlapCompLiters = 0;
+    const overlapEcoMonths = [];
+
+    for (let m = 0; m < 12; m++) {
+      if (base.totalSpend[m] > 0 && compare.totalSpend[m] > 0) {
+        overlapSpendMonths.push(m + 1);
+        overlapBaseSpend += base.totalSpend[m];
+        overlapCompSpend += compare.totalSpend[m];
+      }
+      if (base.economy[m] !== null && compare.economy[m] !== null) {
+        overlapEcoMonths.push(m + 1);
+        overlapBaseDist += base.ecoDist[m];
+        overlapBaseLiters += base.ecoLiters[m];
+        overlapCompDist += compare.ecoDist[m];
+        overlapCompLiters += compare.ecoLiters[m];
+      }
+    }
+
+    const overlapBaseEco = overlapBaseLiters > 0 ? overlapBaseDist / overlapBaseLiters : null;
+    const overlapCompEco = overlapCompLiters > 0 ? overlapCompDist / overlapCompLiters : null;
+
+    return {
+      availableYears,
+      baseYear,
+      compareYear,
+      monthLabels: ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'],
+      base,
+      compare,
+      hasCompareData: compare.totalSpend.some((x) => x > 0) || compare.economy.some((x) => x !== null),
+      overlap: {
+        spendMonths: overlapSpendMonths,
+        baseSpend: overlapBaseSpend,
+        compareSpend: overlapCompSpend,
+        spendDiffPct: overlapCompSpend > 0 ? ((overlapBaseSpend - overlapCompSpend) / overlapCompSpend) * 100 : null,
+        ecoMonths: overlapEcoMonths,
+        baseEco: overlapBaseEco,
+        compareEco: overlapCompEco,
+        ecoDiffPct: (overlapBaseEco && overlapCompEco) ? ((overlapBaseEco - overlapCompEco) / overlapCompEco) * 100 : null
+      }
+    };
+  }
+
   return {
     getTodayStr,
     daysBetween,
@@ -595,6 +842,8 @@ window.CarCalculator = (function () {
     evaluateReminder,
     getEvaluatedReminders,
     getTimelineRecords,
-    computeChartData
+    computeChartData,
+    computeTempFuelCorrelation,
+    computeYoYComparison
   };
 })();

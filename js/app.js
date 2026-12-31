@@ -5,6 +5,7 @@
   const { FUEL_TYPES, EXPENSE_CATEGORIES, SHEET_COLUMNS } = window.CarSchema;
   const Storage = window.CarStorage;
   const Calc = window.CarCalculator;
+  const Weather = window.CarWeather;
 
   const state = {
     db: Storage.load(),
@@ -13,6 +14,11 @@
     historyCategory: '全部',
     historyMonth: 'ALL',
     statsRange: '12',
+    excludeFuelOutliers: true,
+    weatherCityId: Weather ? Weather.getSelectedCityId() : 'taipei',
+    yoyBaseYear: null,
+    yoyCompareYear: null,
+    weatherReqSeq: 0,
     fabOpen: false,
     syncStatus: Storage.isGasMode() ? 'synced' : 'mock', // 'mock' | 'synced' | 'syncing' | 'error'
     charts: {}
@@ -516,23 +522,29 @@
     }
 
     return `
-      <button type="button" class="record-item" data-edit-record="${rec.type}:${rec.id}">
+      <div class="record-item">
         <div class="record-icon ${iconClass}">${iconSvg}</div>
         <div class="record-body">
           <div class="record-top">
             <div class="record-title">${escapeHtml(rec.title)}</div>
             <div class="record-amount num">${fmtMoney(rec.amount)}</div>
           </div>
-          <div class="record-sub">${escapeHtml(rec.subtitle)}</div>
+          <div class="record-sub-row">
+            <div class="record-sub">${escapeHtml(rec.subtitle)}</div>
+            <button type="button" class="record-edit-btn" data-edit-record="${rec.type}:${rec.id}" aria-label="編輯此筆紀錄">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+              <span>編輯</span>
+            </button>
+          </div>
           <div class="record-tags">
             <span class="mini-tag num">${rec.date}</span>
             ${rec.odometer ? `<span class="mini-tag num">${fmtNum(rec.odometer)} km</span>` : ''}
             ${showVehicle ? `<span class="mini-tag">${escapeHtml(rec.vehicleName)}</span>` : ''}
             ${ecoTag}
           </div>
-          ${rec.note ? `<div class="record-sub" style="margin-top:4px;">備註：${escapeHtml(rec.note)}</div>` : ''}
+          ${rec.note ? `<div class="record-note">備註：${escapeHtml(rec.note)}</div>` : ''}
         </div>
-      </button>
+      </div>
     `;
   }
 
@@ -628,7 +640,11 @@
 
   /* ==================== 4. 統計圖表 (Chart.js) ==================== */
   function renderStats() {
-    const data = Calc.computeChartData(state.db, state.selectedVehicleId, state.statsRange);
+    const data = Calc.computeChartData(state.db, state.selectedVehicleId, state.statsRange, state.excludeFuelOutliers);
+    const yoy = Calc.computeYoYComparison(state.db, state.selectedVehicleId, state.yoyBaseYear, state.yoyCompareYear, state.excludeFuelOutliers);
+    state.yoyBaseYear = yoy.baseYear;
+    state.yoyCompareYear = yoy.compareYear;
+
     const totalBreak = Object.values(data.breakdown).reduce((a, b) => a + b, 0);
     const catColors = {
       加油: '#fbbf24',
@@ -636,6 +652,25 @@
       耗材維修: '#fb7185',
       固定與日常開支: '#60a5fa'
     };
+
+    const cities = Weather ? Weather.TAIWAN_CITIES : [];
+    const curCity = Weather ? Weather.getCityById(state.weatherCityId) : { id: 'taipei', name: '台北市' };
+    const isMultiVeh = state.selectedVehicleId === 'ALL' && state.db.Vehicles.length > 1;
+
+    // 同期比較摘要文字
+    const yoyInsights = [];
+    if (yoy.overlap.ecoDiffPct !== null) {
+      const sign = yoy.overlap.ecoDiffPct > 0 ? '+' : '';
+      yoyInsights.push(
+        `同月份平均油耗：${yoy.baseYear} 年 ${yoy.overlap.baseEco.toFixed(2)} vs ${yoy.compareYear} 年 ${yoy.overlap.compareEco.toFixed(2)} km/L（${sign}${yoy.overlap.ecoDiffPct.toFixed(1)}%）`
+      );
+    }
+    if (yoy.overlap.spendDiffPct !== null) {
+      const sign = yoy.overlap.spendDiffPct > 0 ? '+' : '';
+      yoyInsights.push(
+        `同月份累計花費：${yoy.baseYear} 年 ${fmtMoney(yoy.overlap.baseSpend)} vs ${yoy.compareYear} 年 ${fmtMoney(yoy.overlap.compareSpend)}（${sign}${yoy.overlap.spendDiffPct.toFixed(1)}%）`
+      );
+    }
 
     elMain.innerHTML = `
       <div class="filter-row" style="margin-bottom:4px;">
@@ -646,6 +681,11 @@
         ].map((opt) => `
           <button type="button" class="pill-btn ${state.statsRange === opt.val ? 'active' : ''}" data-stats-range="${opt.val}">${opt.label}</button>
         `).join('')}
+        ${data.totalOutlierCount > 0 ? `
+          <button id="toggleOutlierBtn" type="button" class="pill-btn ${state.excludeFuelOutliers ? 'active' : ''}">
+            ${state.excludeFuelOutliers ? `已略過 ${data.totalOutlierCount} 筆斷層極端油耗` : `已包含極端油耗 (${data.totalOutlierCount})`}
+          </button>
+        ` : ''}
       </div>
 
       <div class="chart-card">
@@ -678,12 +718,59 @@
       </div>
 
       <div class="chart-card">
+        <div class="chart-head-row">
+          <h3 class="chart-title">油耗與氣溫關聯分析</h3>
+          <div class="chart-controls">
+            <select id="weatherCitySelect" class="mini-select" aria-label="選擇氣象縣市">
+              ${cities.map((c) => `<option value="${c.id}" ${c.id === curCity.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+            </select>
+            <button id="weatherLocateBtn" type="button" class="mini-icon-btn" title="自動定位最近縣市">📍定位</button>
+          </div>
+        </div>
+        <p class="chart-subtitle">
+          依每次加滿行駛期間自動計算 <strong>${escapeHtml(curCity.name)}</strong> 區間平均氣溫，觀察冷氣與氣溫對油耗影響${isMultiVeh ? '（建議切換單一車輛檢視更精準溫區差異）' : ''}
+        </p>
+        <div id="weatherAnalysisBody"></div>
+      </div>
+
+      <div class="chart-card">
         <h3 class="chart-title">月度花費長條圖</h3>
         <p class="chart-subtitle">按月份堆疊顯示加油與保養/維修/開支花費</p>
         ${data.months.length > 0
           ? `<div class="chart-canvas-wrap"><canvas id="chartMonthlyBar"></canvas></div>`
           : `<div class="empty-state">此區間尚無月度花費資料</div>`
         }
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head-row">
+          <h3 class="chart-title">年度過去同期比較</h3>
+          <div class="chart-controls">
+            <select id="yoyBaseSelect" class="mini-select" aria-label="基準年份">
+              ${yoy.availableYears.map((y) => `<option value="${y}" ${y === yoy.baseYear ? 'selected' : ''}>${y} 年</option>`).join('')}
+            </select>
+            <span style="font-size:12px;color:var(--text-muted);font-weight:700;">對比</span>
+            <select id="yoyCompareSelect" class="mini-select" aria-label="對比年份">
+              ${yoy.availableYears.filter((y) => y !== yoy.baseYear).map((y) => `<option value="${y}" ${y === yoy.compareYear ? 'selected' : ''}>${y} 年</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <p class="chart-subtitle">固定以全年度 1～12 月並排比較同月份「平均油耗」與「月度總花費」</p>
+
+        ${yoyInsights.length > 0
+          ? `<div class="chart-insight num" style="margin-top:0;margin-bottom:12px;">${yoyInsights.join('<br>')}</div>`
+          : (!yoy.hasCompareData
+              ? `<div class="alert-box alert-info" style="margin-bottom:12px;font-weight:500;">💡 目前 ${yoy.compareYear} 年尚無歷史紀錄，待累積跨年度資料或切換其他年份即可並排對照同期表現。</div>`
+              : '')
+        }
+
+        <h4 class="yoy-sub-title">1～12 月同期平均油耗對比 (km/L)</h4>
+        <div class="chart-canvas-wrap" style="height:210px;"><canvas id="chartYoYFuel"></canvas></div>
+
+        <div class="yoy-sub-divider">
+          <h4 class="yoy-sub-title">1～12 月同期總花費對比 (NT$)</h4>
+          <div class="chart-canvas-wrap" style="height:210px;"><canvas id="chartYoYSpend"></canvas></div>
+        </div>
       </div>
     `;
 
@@ -694,7 +781,65 @@
       });
     });
 
+    if ($('toggleOutlierBtn')) {
+      $('toggleOutlierBtn').addEventListener('click', () => {
+        state.excludeFuelOutliers = !state.excludeFuelOutliers;
+        renderStats();
+      });
+    }
+
+    if ($('weatherCitySelect')) {
+      $('weatherCitySelect').addEventListener('change', (e) => {
+        state.weatherCityId = e.target.value;
+        if (Weather) Weather.setSelectedCityId(state.weatherCityId);
+        renderStats();
+      });
+    }
+
+    if ($('weatherLocateBtn') && Weather) {
+      $('weatherLocateBtn').addEventListener('click', async () => {
+        const btn = $('weatherLocateBtn');
+        btn.disabled = true;
+        btn.textContent = '定位中...';
+        try {
+          const matched = await Weather.detectNearestCity();
+          state.weatherCityId = matched.id;
+          showToast(`已切換至最近縣市：${matched.name}`);
+          renderStats();
+        } catch (err) {
+          showToast(err.message || '無法取得定位');
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = '📍定位';
+          }
+        }
+      });
+    }
+
+    if ($('yoyBaseSelect')) {
+      $('yoyBaseSelect').addEventListener('change', (e) => {
+        state.yoyBaseYear = e.target.value;
+        if (state.yoyCompareYear === state.yoyBaseYear) {
+          state.yoyCompareYear = String(Number(state.yoyBaseYear) - 1);
+        }
+        renderStats();
+      });
+    }
+
+    if ($('yoyCompareSelect')) {
+      $('yoyCompareSelect').addEventListener('change', (e) => {
+        state.yoyCompareYear = e.target.value;
+        renderStats();
+      });
+    }
+
     if (typeof window.Chart === 'undefined') {
+      const chartScript = document.querySelector('script[src*="chart.umd"]');
+      if (chartScript) {
+        chartScript.addEventListener('load', () => {
+          if (state.activeTab === 'stats') renderStats();
+        }, { once: true });
+      }
       return;
     }
 
@@ -733,6 +878,7 @@
     if (data.fuelSeries.length > 0 && $('chartFuelLine')) {
       const linePalette = ['#2dd4bf', '#60a5fa', '#fbbf24', '#fb7185'];
       const allDates = Array.from(new Set(data.fuelSeries.flatMap((s) => s.points.map((p) => p.日期)))).sort();
+      const multiYears = new Set(allDates.map((d) => d.slice(0, 4))).size > 1;
 
       const datasets = data.fuelSeries.map((series, idx) => {
         const ptMap = Object.fromEntries(series.points.map((p) => [p.日期, p.kmPerL]));
@@ -754,7 +900,7 @@
       state.charts.fuelLine = new Chart($('chartFuelLine'), {
         type: 'line',
         data: {
-          labels: allDates.map((d) => d.slice(5)),
+          labels: allDates.map((d) => multiYears ? d.slice(2).replace(/-/g, '/') : d.slice(5)),
           datasets
         },
         options: {
@@ -836,6 +982,277 @@
         }
       });
     }
+
+    // 4. YoY Fuel Economy Comparison Bar Chart
+    if ($('chartYoYFuel')) {
+      state.charts.yoyFuel = new Chart($('chartYoYFuel'), {
+        type: 'bar',
+        data: {
+          labels: yoy.monthLabels,
+          datasets: [
+            {
+              label: `${yoy.compareYear} 年`,
+              data: yoy.compare.economy,
+              backgroundColor: '#a5b4fc',
+              borderRadius: 4
+            },
+            {
+              label: `${yoy.baseYear} 年`,
+              data: yoy.base.economy,
+              backgroundColor: '#2dd4bf',
+              borderRadius: 4
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 11, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => ctx.raw !== null ? `${ctx.dataset.label}: ${ctx.raw} km/L` : `${ctx.dataset.label}: 無紀錄`
+              }
+            }
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { font: { size: 11 } } },
+            y: {
+              beginAtZero: false,
+              grid: { color: '#f1f5f9' },
+              ticks: { callback: (v) => `${v}` }
+            }
+          }
+        }
+      });
+    }
+
+    // 5. YoY Monthly Total Spend Comparison Bar Chart
+    if ($('chartYoYSpend')) {
+      state.charts.yoySpend = new Chart($('chartYoYSpend'), {
+        type: 'bar',
+        data: {
+          labels: yoy.monthLabels,
+          datasets: [
+            {
+              label: `${yoy.compareYear} 年`,
+              data: yoy.compare.totalSpend,
+              backgroundColor: '#fcd34d',
+              borderRadius: 4
+            },
+            {
+              label: `${yoy.baseYear} 年`,
+              data: yoy.base.totalSpend,
+              backgroundColor: '#60a5fa',
+              borderRadius: 4
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 11, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => `${ctx.dataset.label}: ${fmtMoney(ctx.raw)}`
+              }
+            }
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { font: { size: 11 } } },
+            y: {
+              beginAtZero: true,
+              grid: { color: '#f1f5f9' },
+              ticks: { callback: (v) => `$${v}` }
+            }
+          }
+        }
+      });
+    }
+
+    // 6. 油耗 vs 氣溫雙軸圖與溫區統計（支援快取秒開與背景載入歷史氣象）
+    renderWeatherSection(data, curCity);
+  }
+
+  function renderWeatherSection(data, curCity) {
+    const container = $('weatherAnalysisBody');
+    if (!container) return;
+
+    if (data.fuelSeries.length === 0) {
+      container.innerHTML = `<div class="empty-state">至少需要兩筆「加滿」紀錄才能分析油耗與氣溫關聯</div>`;
+      return;
+    }
+
+    if (!Weather) {
+      container.innerHTML = `<div class="empty-state">氣象模組未載入</div>`;
+      return;
+    }
+
+    const allIntervals = data.fuelSeries.flatMap((s) =>
+      s.points.map((p) => ({ startDate: p.startDate, endDate: p.endDate || p.日期 }))
+    );
+
+    function drawFromCache(isLoading, errorMsg) {
+      if (!container.isConnected) return;
+      if (state.charts.tempFuel) {
+        state.charts.tempFuel.destroy();
+        delete state.charts.tempFuel;
+      }
+
+      const corr = Calc.computeTempFuelCorrelation(data.fuelSeries, (s, e) =>
+        Weather.getIntervalMeanTemp(curCity.id, s, e)
+      );
+
+      if (!corr.hasTempData) {
+        if (isLoading) {
+          container.innerHTML = `<div class="empty-state">☁️ 正在載入 ${escapeHtml(curCity.name)} 歷史每日氣溫...</div>`;
+        } else {
+          container.innerHTML = `<div class="empty-state">${escapeHtml(errorMsg || '目前離線或無法連線至氣象服務，連線後將自動載入歷史氣溫')}</div>`;
+        }
+        return;
+      }
+
+      const zCold = corr.zones.cold;
+      const zMild = corr.zones.mild;
+      const zHot = corr.zones.hot;
+
+      container.innerHTML = `
+        ${isLoading ? `<div class="field-hint" style="margin-bottom:6px;color:var(--primary);">☁️ 正在補齊部分歷史區間氣溫...</div>` : ''}
+        <div class="chart-canvas-wrap" style="height:235px;"><canvas id="chartTempFuel"></canvas></div>
+        <div class="temp-zone-grid">
+          <div class="temp-zone-card zone-cold">
+            <div class="temp-zone-title">❄️ ${zCold.label}</div>
+            <div class="temp-zone-range num">${zCold.rangeText}</div>
+            <div class="temp-zone-val num">${zCold.avgKmPerL !== null ? zCold.avgKmPerL.toFixed(2) : '--'}</div>
+            <div class="temp-zone-cnt num">${zCold.avgKmPerL !== null ? `km/L · ${zCold.count} 筆` : '尚無樣本'}</div>
+          </div>
+          <div class="temp-zone-card zone-mild">
+            <div class="temp-zone-title">🌤️ ${zMild.label}</div>
+            <div class="temp-zone-range num">${zMild.rangeText}</div>
+            <div class="temp-zone-val num">${zMild.avgKmPerL !== null ? zMild.avgKmPerL.toFixed(2) : '--'}</div>
+            <div class="temp-zone-cnt num">${zMild.avgKmPerL !== null ? `km/L · ${zMild.count} 筆` : '尚無樣本'}</div>
+          </div>
+          <div class="temp-zone-card zone-hot">
+            <div class="temp-zone-title">☀️ ${zHot.label}</div>
+            <div class="temp-zone-range num">${zHot.rangeText}</div>
+            <div class="temp-zone-val num">${zHot.avgKmPerL !== null ? zHot.avgKmPerL.toFixed(2) : '--'}</div>
+            <div class="temp-zone-cnt num">${zHot.avgKmPerL !== null ? `km/L · ${zHot.count} 筆` : '尚無樣本'}</div>
+          </div>
+        </div>
+        ${corr.insight ? `<div class="chart-insight num">💡 ${escapeHtml(corr.insight)}</div>` : ''}
+      `;
+
+      const canvas = $('chartTempFuel');
+      if (!canvas || typeof window.Chart === 'undefined') return;
+
+      const fuelPalette = ['#2dd4bf', '#60a5fa', '#34d399', '#a78bfa'];
+      const multiYears = new Set(corr.allDates.map((d) => d.slice(0, 4))).size > 1;
+
+      const fuelDatasets = corr.enrichedSeries.map((series, idx) => {
+        const ptMap = Object.fromEntries(series.points.map((p) => [p.日期, p.kmPerL]));
+        return {
+          label: corr.enrichedSeries.length > 1 ? `${series.name} 油耗` : '實測油耗 (km/L)',
+          data: corr.allDates.map((d) => ptMap[d] ?? null),
+          borderColor: fuelPalette[idx % fuelPalette.length],
+          backgroundColor: fuelPalette[idx % fuelPalette.length] + '22',
+          yAxisID: 'y',
+          spanGaps: true,
+          tension: 0.32,
+          pointBackgroundColor: '#ffffff',
+          pointBorderWidth: 2.5,
+          pointRadius: 4.5,
+          pointHoverRadius: 6,
+          order: 1
+        };
+      });
+
+      const tempDataset = {
+        label: `${curCity.name} 區間均溫 (°C)`,
+        data: corr.allDates.map((d) => corr.dateTempMap[d] ?? null),
+        borderColor: '#fb923c',
+        backgroundColor: '#fb923c20',
+        borderDash: [5, 4],
+        borderWidth: 2.2,
+        yAxisID: 'yTemp',
+        spanGaps: true,
+        tension: 0.35,
+        pointBackgroundColor: '#fff7ed',
+        pointBorderColor: '#fb923c',
+        pointBorderWidth: 2,
+        pointRadius: 4,
+        pointHoverRadius: 6,
+        order: 2
+      };
+
+      state.charts.tempFuel = new Chart(canvas, {
+        type: 'line',
+        data: {
+          labels: corr.allDates.map((d) => multiYears ? d.slice(2).replace(/-/g, '/') : d.slice(5)),
+          datasets: [...fuelDatasets, tempDataset]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { position: 'bottom', labels: { boxWidth: 11, font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => {
+                  if (ctx.raw === null || ctx.raw === undefined) return '';
+                  if (ctx.dataset.yAxisID === 'yTemp') {
+                    const rawDate = corr.allDates[ctx.dataIndex];
+                    const win = rawDate && corr.dateWindowMap[rawDate] ? ` (${corr.dateWindowMap[rawDate]})` : '';
+                    return `${ctx.dataset.label}: ${ctx.raw}°C${win}`;
+                  }
+                  return `${ctx.dataset.label}: ${ctx.raw} km/L`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: { grid: { display: false } },
+            y: {
+              type: 'linear',
+              position: 'left',
+              beginAtZero: false,
+              title: { display: true, text: 'km/L', color: '#0f766e', font: { size: 11, weight: 'bold' } },
+              grid: { color: '#f1f5f9' }
+            },
+            yTemp: {
+              type: 'linear',
+              position: 'right',
+              beginAtZero: false,
+              title: { display: true, text: '°C', color: '#ea580c', font: { size: 11, weight: 'bold' } },
+              ticks: { callback: (v) => `${v}°` },
+              grid: { drawOnChartArea: false }
+            }
+          }
+        }
+      });
+    }
+
+    // 先嘗試以快取同步繪製，若有缺漏再非同步向 Open-Meteo 抓取
+    const missingAny = allIntervals.some((iv) => Weather.getIntervalMeanTemp(curCity.id, iv.startDate, iv.endDate) === null);
+    if (!missingAny) {
+      drawFromCache(false, '');
+      return;
+    }
+
+    drawFromCache(true, '');
+    const reqId = ++state.weatherReqSeq;
+    Weather.ensureTemperaturesForIntervals(curCity.id, allIntervals)
+      .then(() => {
+        if (reqId !== state.weatherReqSeq || state.activeTab !== 'stats') return;
+        drawFromCache(false, '');
+      })
+      .catch(() => {
+        if (reqId !== state.weatherReqSeq || state.activeTab !== 'stats') return;
+        drawFromCache(false, '目前無法連線至 Open-Meteo 氣象服務，請稍後再試');
+      });
   }
 
   function bindRecordAndReminderEvents() {
