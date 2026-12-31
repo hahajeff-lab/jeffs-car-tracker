@@ -5,10 +5,13 @@
  * - 歷史每日均溫永久快取於 localStorage，舊紀錄自動補齊且無須修改 Google 試算表或 Code.gs
  */
 window.CarWeather = (function () {
-  const CITY_PREF_KEY = 'carledger_weather_city_v1';
+  const CITY_PREF_KEY = 'carledger_weather_city_v2';
   const TEMP_CACHE_KEY = 'carledger_weather_cache_v1';
+  const DEFAULT_CITY_ID = 'changhua_city';
 
   const TAIWAN_CITIES = [
+    { id: 'changhua_city', name: '彰化市', lat: 24.0809, lon: 120.5383 },
+    { id: 'changhua', name: '彰化縣', lat: 23.9591, lon: 120.5714 },
     { id: 'keelung', name: '基隆市', lat: 25.1276, lon: 121.7392 },
     { id: 'taipei', name: '台北市', lat: 25.0330, lon: 121.5654 },
     { id: 'newtaipei', name: '新北市', lat: 25.0120, lon: 121.4657 },
@@ -17,7 +20,6 @@ window.CarWeather = (function () {
     { id: 'hsinchu_county', name: '新竹縣', lat: 24.8387, lon: 121.0177 },
     { id: 'miaoli', name: '苗栗縣', lat: 24.5602, lon: 120.8214 },
     { id: 'taichung', name: '台中市', lat: 24.1477, lon: 120.6736 },
-    { id: 'changhua', name: '彰化縣', lat: 24.0756, lon: 120.5440 },
     { id: 'nantou', name: '南投縣', lat: 23.9101, lon: 120.6859 },
     { id: 'yunlin', name: '雲林縣', lat: 23.7092, lon: 120.5433 },
     { id: 'chiayi_city', name: '嘉義市', lat: 23.4801, lon: 120.4491 },
@@ -82,7 +84,7 @@ window.CarWeather = (function () {
       const saved = localStorage.getItem(CITY_PREF_KEY);
       if (saved && TAIWAN_CITIES.some((c) => c.id === saved)) return saved;
     } catch (_) {}
-    return 'taipei';
+    return DEFAULT_CITY_ID;
   }
 
   function setSelectedCityId(cityId) {
@@ -93,7 +95,7 @@ window.CarWeather = (function () {
   }
 
   function getCityById(cityId) {
-    return TAIWAN_CITIES.find((c) => c.id === cityId) || TAIWAN_CITIES[1];
+    return TAIWAN_CITIES.find((c) => c.id === cityId) || TAIWAN_CITIES[0];
   }
 
   /**
@@ -289,7 +291,7 @@ window.CarWeather = (function () {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           const { latitude, longitude } = pos.coords;
-          let best = TAIWAN_CITIES[1];
+          let best = TAIWAN_CITIES[0];
           let minDist = Infinity;
           TAIWAN_CITIES.forEach((c) => {
             const d = Math.hypot(c.lat - latitude, c.lon - longitude);

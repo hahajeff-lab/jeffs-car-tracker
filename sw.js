@@ -1,4 +1,4 @@
-const CACHE_NAME = 'carledger-v4';
+const CACHE_NAME = 'carledger-v5';
 const ASSETS = [
   './',
   './index.html',

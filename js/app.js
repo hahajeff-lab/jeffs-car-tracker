@@ -15,7 +15,7 @@
     historyMonth: 'ALL',
     statsRange: '12',
     excludeFuelOutliers: true,
-    weatherCityId: Weather ? Weather.getSelectedCityId() : 'taipei',
+    weatherCityId: Weather ? Weather.getSelectedCityId() : 'changhua_city',
     yoyBaseYear: null,
     yoyCompareYear: null,
     weatherReqSeq: 0,
@@ -654,7 +654,7 @@
     };
 
     const cities = Weather ? Weather.TAIWAN_CITIES : [];
-    const curCity = Weather ? Weather.getCityById(state.weatherCityId) : { id: 'taipei', name: '台北市' };
+    const curCity = Weather ? Weather.getCityById(state.weatherCityId) : { id: 'changhua_city', name: '彰化市' };
     const isMultiVeh = state.selectedVehicleId === 'ALL' && state.db.Vehicles.length > 1;
 
     // 同期比較摘要文字
